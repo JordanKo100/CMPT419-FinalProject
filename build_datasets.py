@@ -1,286 +1,631 @@
 """
-build_datasets.py — Clean, leak-free data pipeline for BoC & Fed rate prediction.
+build_datasets.py — Leak-free next-meeting data pipeline for BoC & Fed rate forecasting.
 
-Place this script in your project root (fproj/) and run:
-    python build_datasets.py
+Run with the project virtualenv:
+    ./venv/bin/python build_datasets.py
 
-What this script produces inside fproj/data/processed/:
-    1. factor_<macro>.csv               -> 6 separate CSVs for independent macro models
-    2. factor_communications_fed.csv    -> Fed FOMC statements only (input for RoBERTa)
-    3. factor_communications_boc.csv    -> BoC CBS speeches (input for RoBERTa)
-    4. composite_dataset.csv            -> All 36 macro trend features + comms_count
-                                           (left-join aggregated RoBERTa scores here later)
+Outputs inside data/processed/:
+    1. factor_<macro>.csv               -> 6 independent macro factor CSVs (2001–2026-10-28)
+    2. factor_communications_boc.csv    -> BoC policy statements + speeches aligned to next decision
+    3. factor_communications_fed.csv    -> Fed FOMC statements + speeches aligned to next decision
+    4. composite_dataset.csv            -> All 36 macro trend features + statement/speech counts
 """
 
 import csv
+import json
 import re
+import xml.etree.ElementTree as ET
+from datetime import datetime
+from html.parser import HTMLParser
 from pathlib import Path
+
 import pandas as pd
 import requests
 
 # =============================================================================
 # 1. CONFIGURATION
-#    Adjust dates, rolling windows, or FRED series IDs here without touching
-#    the pipeline logic below.
 # =============================================================================
-ROOT_DIR = Path(__file__).resolve().parent        # Resolves to fproj/
-RAW_DIR = ROOT_DIR / "data" / "raw"               # Cached/manual raw inputs
-PROCESSED_DIR = ROOT_DIR / "data" / "processed"   # Clean model-ready CSVs
+ROOT_DIR = Path(__file__).resolve().parent
+RAW_DIR = ROOT_DIR / "data" / "raw"
+PROCESSED_DIR = ROOT_DIR / "data" / "processed"
 
-# Date window where all datasets overlap cleanly:
-# - Hugging Face FOMC statements begin in 2000
-# - CBS speeches dataset runs through Dec 2023 (set END_DATE = None to extend)
-START_DATE = "2000-01-01"
-END_DATE = "2023-12-31"
+# Anchor at Dec 2000 so Jan 2001 decisions have prev_rate, days_since_prev, and prior statement.
+RATE_ANCHOR_DATE = "2000-12-01"
+START_DATE = "2001-01-01"
+END_DATE = "2026-10-31"
 
-# Threshold rule for "maintain_high" vs "maintain_low":
-# Compare the held rate against the bank's rolling 60-month (~5-year) past median.
-ROLLING_MEDIAN_WINDOW = 60
+# Strict 2-tier calendar publication lags (from period start YYYY-MM-01).
+MONTHLY_LAG_MONTHS = 2
+QUARTERLY_LAG_MONTHS = 6
 
-# Small tolerance so floating-point noise (e.g., 0.0000001) isn't misread as a rate hike/cut.
 RATE_CHANGE_EPS = 1e-4
+TARGET_MAP = {"decrease": 0, "maintain": 1, "increase": 2}
 
-# External dataset identifiers
-KAGGLE_RATES_SLUG = "kanchana1990/central-bank-rates-intelligence-19452026"
-HF_FOMC_DATASET = "vtasca/fomc-statements-minutes"
+BIS_URL_TEMPLATE = (
+    "https://stats.bis.org/api/v1/data/BIS,WS_CBPOL,1.0/D.{country}"
+    "?startPeriod=2000-01-01&format=csv"
+)
+FRED_URL_TEMPLATE = "https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}"
+BOC_VALET_URL_TEMPLATE = "https://www.bankofcanada.ca/valet/observations/{series_id}/csv"
+BOC_SITEMAP_INDEX_URL = "https://www.bankofcanada.ca/wp-sitemap.xml"
+BOC_SPEECHES_PAGE_URL = "https://www.bankofcanada.ca/content_type/speeches/page/{page}/"
+FED_SPEECHES_JSON_URL = "https://www.federalreserve.gov/json/ne-speeches.json"
+HF_FOMC_CSV_URL = (
+    "https://huggingface.co/datasets/vtasca/fomc-statements-minutes/resolve/main/communications.csv"
+)
+HF_AUFKLARER_PARQUET_URL = (
+    "https://huggingface.co/datasets/aufklarer/central-bank-communications"
+    "/resolve/main/documents_annotated.parquet"
+)
 
-# Symmetrical FRED / BIS series IDs for Bank of Canada (BoC) and Federal Reserve (Fed).
-# Each key becomes one independent factor CSV (factor_<key>.csv) and 6 columns in composite.
-FRED_SERIES = {
-    "inflation":    {"BoC": "CPALTT01CAM659N", "Fed": "CPALTT01USM659N"},  # Monthly CPI YoY %
-    "unemployment": {"BoC": "LRUNTTTTCAM156S", "Fed": "UNRATE"},           # Monthly Unemployment %
-    "gdp":          {"BoC": "NAEXKP01CAQ657S", "Fed": "NAEXKP01USQ657S"},  # Quarterly Real GDP QoQ %
-    "housing":      {"BoC": "QCAR628BIS",      "Fed": "QUSR628BIS"},       # Quarterly BIS Property Prices
-    "stock_market": {"BoC": "SPASTT01CAM661N", "Fed": "SPASTT01USM661N"},  # Monthly Share Prices Index
-    "bond_yield":   {"BoC": "IRLTLT01CAM156N", "Fed": "IRLTLT01USM156N"},  # Monthly 10Y Gov Bond Yield %
+# Non-rate liquidity / FX swap / balance-sheet notices in vtasca FOMC statements.
+NON_RATE_FOMC_DATES = {
+    "2007-08-10",  # Discount window liquidity provision
+    "2007-08-16",  # Credit / discount rate statement (target unchanged)
+    "2008-03-10",  # G-10 central bank liquidity / TSLF coordination
+    "2010-05-09",  # USD FX swap lines re-establishment
+    "2019-10-11",  # T-bill reserve-management operations (Date=2019-10-04)
+    "2020-03-23",  # Unlimited QE & emergency credit facilities (post-cut)
 }
 
-# Quarterly series use a +3-month lag (previous quarter); all others use +1-month (previous month).
-QUARTERLY_FACTORS = {"gdp", "housing"}
+# Macro series specification: (source, series_id, compute_yoy_pct)
+MACRO_SERIES = {
+    "inflation": {
+        "BoC": ("boc_valet", "V41690973", True),
+        "Fed": ("fred", "CPIAUCNS", True),
+    },
+    "unemployment": {
+        "BoC": ("fred", "LRUNTTTTCAM156S", False),
+        "Fed": ("fred", "UNRATE", False),
+    },
+    "gdp": {
+        "BoC": ("fred", "NAEXKP01CAQ657S", False),
+        "Fed": ("fred", "NAEXKP01USQ657S", False),
+    },
+    "housing": {
+        "BoC": ("fred", "QCAR628BIS", False),
+        "Fed": ("fred", "QUSR628BIS", False),
+    },
+    "stock_market": {
+        "BoC": ("fred", "SPASTT01CAM661N", False),
+        "Fed": ("fred", "SPASTT01USM661N", False),
+    },
+    "bond_yield": {
+        "BoC": ("fred", "IRLTLT01CAM156N", False),
+        "Fed": ("fred", "IRLTLT01USM156N", False),
+    },
+}
 
-# Index-level series measure price indices (e.g., 2015=100), so % change is more meaningful
-# than raw point differences. Rate/growth series (CPI %, UNRATE %, GDP %, yields) use raw diffs.
+QUARTERLY_FACTORS = {"gdp", "housing"}
 INDEX_FACTORS = {"housing", "stock_market"}
 
-# Ordinal integer encoding for Quadratic Weighted Kappa (QWK):
-# Ordered from most dovish (0 = cut) to most hawkish (3 = hike) so QWK penalizes
-# predicting a hike during a cut much more heavily than predicting maintain_high.
-TARGET_MAP = {
-    "decrease": 0,
-    "maintain_low": 1,
-    "maintain_high": 2,
-    "increase": 3,
-}
+HTTP_HEADERS = {"User-Agent": "CMPT419-RateForecast/1.0"}
 
 
 # =============================================================================
-# 2. HELPERS & DATA LOADERS
-#    Each loader returns a standardized DataFrame so downstream alignment code
-#    stays identical regardless of where the raw data came from.
+# 2. TEXT, HTML & NETWORK HELPERS
 # =============================================================================
 def clean_text(text: object) -> str:
-    """
-    Sanitize speech/statement text for CSV storage and RoBERTa tokenization.
-    Replaces all line breaks (\r, \n), tabs (\t), and repeated spaces with a single space
-    so CSV rows never split across lines.
-    """
+    """Normalize whitespace and line breaks for clean CSV storage and NLP tokenization."""
     if pd.isna(text):
         return ""
     return re.sub(r"\s+", " ", str(text)).strip()
 
 
-def _pick_col(df: pd.DataFrame, candidates: list[str], label: str) -> str:
-    """
-    Case-insensitive column finder used for external datasets (like Hugging Face)
-    whose capitalization or spacing may vary. Raises a clear error listing actual
-    columns if nothing matches, making schema debugging immediate.
-    """
-    lookup = {c.lower().strip(): c for c in df.columns}
-    for name in candidates:
-        if name.lower() in lookup:
-            return lookup[name.lower()]
-    raise KeyError(f"Could not find '{label}' column. Available: {list(df.columns)}")
-
-
-def fetch_fred_series(series_id: str) -> pd.DataFrame:
-    """
-    Fetch a single FRED/BIS time series directly from FRED's public CSV endpoint
-    (no API key required) and cache it in data/raw/fred/<series_id>.csv.
-    Delete the cached CSV if you ever want to pull fresh numbers from FRED.
-    """
-    cache_path = RAW_DIR / "fred" / f"{series_id}.csv"
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-
-    if not cache_path.exists():
-        url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}"
-        resp = requests.get(url, timeout=30)
+def _download_file(session: requests.Session, url: str, dest: Path, timeout: int = 60) -> Path:
+    """Download URL to dest if missing using streaming writes."""
+    if dest.exists():
+        return dest
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".tmp")
+    with session.get(url, headers=HTTP_HEADERS, stream=True, timeout=timeout) as resp:
         resp.raise_for_status()
-        cache_path.write_bytes(resp.content)
-
-    df = pd.read_csv(cache_path)
-    df.columns = ["date", "value"]
-    df["date"] = pd.to_datetime(df["date"], errors="coerce")
-    # FRED marks missing observations as "." — errors="coerce" converts "." cleanly to NaN
-    df["value"] = pd.to_numeric(df["value"], errors="coerce")
-    return df.dropna().sort_values("date").reset_index(drop=True)
+        with open(tmp, "wb") as fh:
+            for chunk in resp.iter_content(chunk_size=1024 * 256):
+                if chunk:
+                    fh.write(chunk)
+    tmp.replace(dest)
+    return dest
 
 
-def load_policy_rates() -> pd.DataFrame:
-    """
-    Load monthly policy rates for BoC and Fed from Kaggle's Central Bank Rates Intelligence.
-    Checks data/raw/kaggle/ first (manual download); otherwise downloads via kagglehub.
-    Only keeps date, central_bank, and policy_rate_pct to avoid leaking Kaggle's
-    precomputed cycle/regime analytics columns.
-    """
-    local_dir = RAW_DIR / "kaggle"
-    csv_files = list(local_dir.glob("*.csv")) if local_dir.exists() else []
+class _ParagraphHTMLParser(HTMLParser):
+    """Extract clean paragraph/heading text from HTML while skipping boilerplate containers."""
 
-    if not csv_files:
-        import kagglehub
-        downloaded = Path(kagglehub.dataset_download(KAGGLE_RATES_SLUG))
-        csv_files = list(downloaded.rglob("*.csv"))
+    SKIP_TAGS = {"script", "style", "svg", "nav", "noscript", "footer", "aside"}
+    BLOCK_TAGS = {"p", "li", "h2", "h3", "h4", "blockquote"}
 
-    if not csv_files:
-        raise FileNotFoundError(f"No CSV found for Kaggle dataset {KAGGLE_RATES_SLUG}.")
+    def __init__(self, capture_all_blocks: bool = False) -> None:
+        super().__init__(convert_charrefs=True)
+        self.capture_all_blocks = capture_all_blocks
+        self.skip_depth = 0
+        self.block_depth = 0
+        self.current: list[str] = []
+        self.blocks: list[str] = []
 
-    # If the Kaggle folder has multiple CSVs, pick the largest (the main rates table)
-    raw = pd.read_csv(max(csv_files, key=lambda p: p.stat().st_size))
-    df = raw[["date", "central_bank", "policy_rate_pct"]].rename(
-        columns={"policy_rate_pct": "policy_rate"}
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr_map = dict(attrs)
+        cls = attr_map.get("class") or ""
+        elem_id = attr_map.get("id") or ""
+        is_noise = (
+            tag in self.SKIP_TAGS
+            or "bocss-share" in cls
+            or "sr-only" in cls
+            or "post-meta" in cls
+            or "shareDL" in cls
+            or "article__time" in cls
+            or "watchLive" in cls
+            or elem_id in {"shareMenu", "lastUpdate"}
+        )
+        if is_noise or self.skip_depth > 0:
+            self.skip_depth += 1
+            return
+        if tag in self.BLOCK_TAGS or (self.capture_all_blocks and tag == "div"):
+            self.block_depth += 1
+
+    def handle_endtag(self, tag: str) -> None:
+        if self.skip_depth > 0:
+            self.skip_depth -= 1
+            return
+        if tag in self.BLOCK_TAGS or (self.capture_all_blocks and tag == "div"):
+            if self.block_depth > 0:
+                self.block_depth -= 1
+            if self.block_depth == 0 and self.current:
+                text = clean_text(" ".join(self.current))
+                if text:
+                    self.blocks.append(text)
+                self.current.clear()
+
+    def handle_data(self, data: str) -> None:
+        if self.skip_depth == 0 and self.block_depth > 0:
+            self.current.append(data)
+
+
+def _extract_html_blocks(fragment: str) -> str:
+    """Parse paragraph text from a targeted HTML fragment."""
+    parser = _ParagraphHTMLParser()
+    parser.feed(fragment)
+    parser.close()
+    return clean_text(" ".join(parser.blocks))
+
+
+def _extract_boc_meta_date(html: str) -> str | None:
+    """Extract publication_date from Bank of Canada HTML meta tags."""
+    m = re.search(
+        r'<meta[^>]+name=["\']publication_date["\'][^>]+content=["\'](\d{4}-\d{2}-\d{2})["\']',
+        html,
     )
+    if m:
+        return m.group(1)
+    m = re.search(
+        r'<meta[^>]+content=["\'](\d{4}-\d{2}-\d{2})["\'][^>]+name=["\']publication_date["\']',
+        html,
+    )
+    return m.group(1) if m else None
 
-    # Keep only Bank of Canada and Federal Reserve, mapped to short flags ("BoC", "Fed")
-    df["central_bank"] = df["central_bank"].map({
-        "Bank of Canada": "BoC",
-        "Federal Reserve": "Fed",
-    })
+
+def _extract_boc_body(html: str) -> str:
+    """Extract clean article text from a Bank of Canada press release or speech page."""
+    # Press releases place body inside <div class='post-content'> ... <div class="post-related"/footer.
+    m = re.search(
+        r"<div[^>]+class=['\"]post-content['\"][^>]*>(.*?)(?:<div[^>]+class=['\"][^'\"]*(?:post-related|bocss-related)|</main>)",
+        html,
+        re.S,
+    )
+    if m:
+        text = _extract_html_blocks(m.group(1))
+        if text:
+            return text
+
+    # Speech pages often use Carrington widget blocks directly inside <main id="main-content">.
+    m = re.search(r'<main[^>]+id=["\']main-content["\'][^>]*>(.*?)</main>', html, re.S)
+    if m:
+        return _extract_html_blocks(m.group(1))
+    return ""
+
+
+def _extract_fed_speech_body(html: str) -> str:
+    """Extract clean speech paragraphs from federalreserve.gov/newsevents/speech/*.htm."""
+    idx = html.find('id="article"')
+    if idx == -1:
+        return ""
+    end = html.find('id="lastUpdate"', idx)
+    if end == -1:
+        end = html.find("</article>", idx)
+    fragment = html[idx:end] if end != -1 else html[idx:]
+    # Drop the metadata header div (<div class="heading ..."> ... <div class="col-xs-12 col-sm-8 col-md-8">)
+    body_start = fragment.find('<div class="col-xs-12 col-sm-8 col-md-8">')
+    if body_start != -1:
+        fragment = fragment[body_start:]
+    return _extract_html_blocks(fragment)
+
+
+# =============================================================================
+# 3. POLICY RATES, DECISION SCHEDULES & MACRO SERIES LOADERS
+# =============================================================================
+def fetch_bis_daily_rates(session: requests.Session, country_code: str) -> pd.DataFrame:
+    """Download/cache BIS WS_CBPOL daily policy rates for CA or US."""
+    dest = RAW_DIR / "bis" / f"WS_CBPOL_D_{country_code}.csv"
+    _download_file(session, BIS_URL_TEMPLATE.format(country=country_code), dest)
+    df = pd.read_csv(dest, usecols=["TIME_PERIOD", "OBS_VALUE"])
+    df = df.rename(columns={"TIME_PERIOD": "date", "OBS_VALUE": "policy_rate"})
     df["date"] = pd.to_datetime(df["date"], errors="coerce")
     df["policy_rate"] = pd.to_numeric(df["policy_rate"], errors="coerce")
+    return df.dropna().sort_values("date").drop_duplicates("date").reset_index(drop=True)
 
-    return (
-        df.dropna(subset=["date", "central_bank", "policy_rate"])
-        .drop_duplicates(["central_bank", "date"])
-        .sort_values(["central_bank", "date"])
-        .reset_index(drop=True)
+
+def fetch_macro_series(session: requests.Session, spec: tuple[str, str, bool]) -> pd.DataFrame:
+    """Load a FRED or BoC Valet macro series, optionally converting price index to YoY %."""
+    source, series_id, to_yoy = spec
+    if source == "fred":
+        dest = RAW_DIR / "fred" / f"{series_id}.csv"
+        _download_file(session, FRED_URL_TEMPLATE.format(series_id=series_id), dest)
+        df = pd.read_csv(dest)
+    elif source == "boc_valet":
+        dest = RAW_DIR / "boc" / f"{series_id}.csv"
+        _download_file(session, BOC_VALET_URL_TEMPLATE.format(series_id=series_id), dest)
+        raw_lines = dest.read_text(encoding="utf-8").splitlines()
+        obs_idx = next(
+            (i for i, ln in enumerate(raw_lines) if ln.strip().startswith('"OBSERVATIONS"')),
+            None,
+        )
+        if obs_idx is None:
+            raise ValueError(f"Could not find OBSERVATIONS section in BoC Valet CSV {dest}")
+        df = pd.read_csv(dest, skiprows=obs_idx + 1)
+    else:
+        raise ValueError(f"Unknown macro source: {source}")
+
+    df = df.iloc[:, :2].copy()
+    df.columns = ["date", "value"]
+    df["date"] = pd.to_datetime(df["date"], errors="coerce")
+    df["value"] = pd.to_numeric(df["value"], errors="coerce")
+    df = df.dropna().sort_values("date").drop_duplicates("date").reset_index(drop=True)
+
+    if to_yoy:
+        df["value"] = df["value"].pct_change(12) * 100.0
+        df = df.dropna().reset_index(drop=True)
+    return df
+
+
+def load_fed_statements(session: requests.Session) -> pd.DataFrame:
+    """Load genuine FOMC rate-decision statements from vtasca/fomc-statements-minutes."""
+    dest = RAW_DIR / "fomc" / "fomc_raw.csv"
+    _download_file(session, HF_FOMC_CSV_URL, dest)
+    raw = pd.read_csv(dest, encoding="utf-8")
+    sub = raw[raw["Type"].astype(str).str.lower().str.strip() == "statement"].copy()
+
+    df = pd.DataFrame(
+        {
+            "doc_date": pd.to_datetime(sub["Release Date"], errors="coerce"),
+            "central_bank": "Fed",
+            "doc_type": "statement",
+            "text": sub["Text"].map(clean_text),
+        }
+    ).dropna(subset=["doc_date"])
+
+    df = df[~df["doc_date"].dt.strftime("%Y-%m-%d").isin(NON_RATE_FOMC_DATES)]
+    df = df[
+        (df["doc_date"] >= RATE_ANCHOR_DATE)
+        & (df["doc_date"] <= END_DATE)
+        & (df["text"].str.len() > 0)
+    ]
+    return df.drop_duplicates("doc_date").sort_values("doc_date").reset_index(drop=True)
+
+
+def _is_boc_rate_decision_url(url: str) -> bool:
+    """Select BoC scheduled FAD and emergency rate-decision press release URLs."""
+    slug = url.rstrip("/").split("/")[-1]
+    excluded = (
+        "interest-rate-announcement-",
+        "fad-announcement-release-mpr",
+        "minimum-bid-rate",
+        "debt-strategy",
+        "monetary-policy-report",
+        "summary-of-comments",
+        "schedule-",
+        "speech",
+        "remarks",
+        "opening-statement",
+        "multimedia",
+        "release-dates-",
+        "bank-canadas-target-overnight-interest-rate",
+        "change-bank-canada-interest-rate-spread",
+        "announces-changes-to-its-operations",
+        "lower-target-settlement-balances",
+        "press-conference",
+        "mpr-",
     )
+    if any(tok in slug for tok in excluded):
+        return False
+    if slug.startswith("fad-press-release-") or slug == "press-release-2020-03-27":
+        return True
+    included = (
+        "overnight-rate",
+        "bank-rate",
+        "key-policy",
+        "coordinated-interest-rate-reductions",
+        "bank-canada-keeps",
+        "bank-of-canada-keeps",
+        "bank-of-canada-lowers",
+        "bank-of-canada-raises",
+        "bank-canada-raises",
+        "bank-canada-lowers",
+        "maintains-overnight",
+    )
+    return any(tok in slug for tok in included)
 
 
-def load_fed_statements() -> pd.DataFrame:
-    """
-    Load Fed FOMC statements from Hugging Face (auto-downloaded & cached in ~/.cache/huggingface).
-    Filters strictly to Type == 'statement' (dropping FOMC minutes) and uses Release Date
-    so timestamps match when the public/markets actually saw the statement.
-    """
-    from datasets import load_dataset
-    fomc = load_dataset(HF_FOMC_DATASET, split="train").to_pandas()
-    rel_col = _pick_col(fomc, ["release date", "release_date", "date"], "FOMC release date")
-    type_col = _pick_col(fomc, ["type", "doc_type"], "FOMC type")
-    txt_col = _pick_col(fomc, ["text", "content"], "FOMC text")
+def load_boc_statements(session: requests.Session) -> pd.DataFrame:
+    """Scrape and cache BoC rate-decision press releases (2000-12 to 2026-10-28) via WP sitemaps."""
+    cache_path = RAW_DIR / "boc" / "boc_statements.csv"
+    if not cache_path.exists():
+        ns = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+        idx_resp = session.get(BOC_SITEMAP_INDEX_URL, headers=HTTP_HEADERS, timeout=30)
+        idx_resp.raise_for_status()
+        post_sitemaps = [
+            el.text
+            for el in ET.fromstring(idx_resp.content).findall(".//s:loc", ns)
+            if el.text and "wp-sitemap-posts-post-" in el.text
+        ]
+        candidate_urls = []
+        for sm_url in post_sitemaps:
+            sm_resp = session.get(sm_url, headers=HTTP_HEADERS, timeout=30)
+            sm_resp.raise_for_status()
+            for el in ET.fromstring(sm_resp.content).findall(".//s:loc", ns):
+                if el.text and _is_boc_rate_decision_url(el.text):
+                    m = re.search(r"/(\d{4})/(\d{2})/", el.text)
+                    if m and f"{m.group(1)}-{m.group(2)}-01" >= "2000-12-01":
+                        candidate_urls.append(el.text)
 
-    # Keep only formal FOMC policy statements (exclude minutes)
-    sub = fomc[fomc[type_col].astype(str).str.lower().str.strip() == "statement"]
-    df = pd.DataFrame({
-        "doc_date": pd.to_datetime(sub[rel_col], errors="coerce"),
-        "central_bank": "Fed",
-        "doc_type": "fomc_statement",
-        "text": sub[txt_col].map(clean_text),
-    }).dropna(subset=["doc_date"])
-    return df[df["text"].str.len() > 0].sort_values("doc_date").reset_index(drop=True)
+        rows = []
+        for url in sorted(set(candidate_urls)):
+            resp = session.get(url, headers=HTTP_HEADERS, timeout=30)
+            resp.raise_for_status()
+            pub_date = _extract_boc_meta_date(resp.text)
+            text = _extract_boc_body(resp.text)
+            if pub_date and text:
+                rows.append({"doc_date": pub_date, "url": url, "text": text})
+
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame(rows).to_csv(cache_path, index=False, quoting=csv.QUOTE_ALL)
+
+    raw = pd.read_csv(cache_path)
+    df = pd.DataFrame(
+        {
+            "doc_date": pd.to_datetime(raw["doc_date"], errors="coerce"),
+            "central_bank": "BoC",
+            "doc_type": "statement",
+            "text": raw["text"].map(clean_text),
+        }
+    ).dropna(subset=["doc_date"])
+
+    df = df[
+        (df["doc_date"] >= RATE_ANCHOR_DATE)
+        & (df["doc_date"] <= END_DATE)
+        & (df["text"].str.len() > 0)
+    ]
+    return df.drop_duplicates("doc_date").sort_values("doc_date").reset_index(drop=True)
 
 
-def load_boc_speeches() -> pd.DataFrame:
-    """
-    Load Bank of Canada speeches from the manually downloaded CBS CSV (data/raw/cbs/).
-    Reads only the 3 needed columns (Date, CentralBank, text) for speed and outputs the
-    exact same 4-column schema as load_fed_statements().
-    Note: CBS 'text' is already English-translated ('text_original' holds non-English text).
-    """
-    cbs_files = list((RAW_DIR / "cbs").glob("*.csv"))
-    if not cbs_files:
-        raise FileNotFoundError("Place CBS_dataset_v1.0.csv inside fproj/data/raw/cbs/.")
+def load_all_speeches(session: requests.Session) -> dict[str, pd.DataFrame]:
+    """Load BoC & Fed speeches from aufklarer (<=2025) plus 2026 official websites."""
+    # 1. Historical speeches (2000-12 to 2025-12) from aufklarer parquet
+    pq_path = _download_file(
+        session,
+        HF_AUFKLARER_PARQUET_URL,
+        RAW_DIR / "aufklarer" / "documents_annotated.parquet",
+        timeout=120,
+    )
+    auf = pd.read_parquet(
+        pq_path, columns=["central_bank", "doc_type", "meeting_date", "text"]
+    )
+    auf = auf[
+        (auf["doc_type"] == "speech") & (auf["central_bank"].isin(["boc", "fed"]))
+    ].copy()
+    auf["doc_date"] = pd.to_datetime(auf["meeting_date"], errors="coerce")
+    auf["central_bank"] = auf["central_bank"].map({"boc": "BoC", "fed": "Fed"})
+    auf["text"] = auf["text"].map(clean_text)
+    auf = auf[
+        (auf["doc_date"] >= RATE_ANCHOR_DATE)
+        & (auf["doc_date"] <= "2025-12-31")
+        & (auf["text"].str.len() > 0)
+    ][["doc_date", "central_bank", "doc_type", "text"]]
 
-    cbs = pd.read_csv(cbs_files[0], usecols=["Date", "CentralBank", "text"], low_memory=False)
-    sub = cbs[cbs["CentralBank"] == "Bank of Canada"]
-    df = pd.DataFrame({
-        "doc_date": pd.to_datetime(sub["Date"], errors="coerce"),
-        "central_bank": "BoC",
-        "doc_type": "boc_speech",
-        "text": sub["text"].map(clean_text),
-    }).dropna(subset=["doc_date"])
-    return df[df["text"].str.len() > 0].sort_values("doc_date").reset_index(drop=True)
+    # 2. 2026 Fed speeches from federalreserve.gov JSON + HTML
+    fed_2026_cache = RAW_DIR / "fed" / "fed_speeches_2026.csv"
+    if not fed_2026_cache.exists():
+        resp = session.get(FED_SPEECHES_JSON_URL, headers=HTTP_HEADERS, timeout=30)
+        resp.raise_for_status()
+        entries = json.loads(resp.content.decode("utf-8-sig"))
+        rows = []
+        for item in entries:
+            date_str = item.get("d", "").split(" ")[0]
+            try:
+                dt = datetime.strptime(date_str, "%m/%d/%Y")
+            except ValueError:
+                continue
+            if not (datetime(2026, 1, 1) <= dt <= datetime.strptime(END_DATE, "%Y-%m-%d")):
+                continue
+            link = item.get("l", "")
+            if not link:
+                continue
+            full_url = f"https://www.federalreserve.gov{link}"
+            sp_resp = session.get(full_url, headers=HTTP_HEADERS, timeout=30)
+            if not sp_resp.ok:
+                continue
+            body = _extract_fed_speech_body(sp_resp.text)
+            if body:
+                rows.append({"doc_date": dt.strftime("%Y-%m-%d"), "url": full_url, "text": body})
+        fed_2026_cache.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame(rows).to_csv(fed_2026_cache, index=False, quoting=csv.QUOTE_ALL)
+
+    fed_2026_raw = pd.read_csv(fed_2026_cache)
+    fed_2026 = pd.DataFrame(
+        {
+            "doc_date": pd.to_datetime(fed_2026_raw["doc_date"], errors="coerce"),
+            "central_bank": "Fed",
+            "doc_type": "speech",
+            "text": fed_2026_raw["text"].map(clean_text),
+        }
+    ).dropna(subset=["doc_date"])
+
+    # 3. 2026 BoC speeches from bankofcanada.ca/content_type/speeches/page/{1..N}/
+    boc_2026_cache = RAW_DIR / "boc" / "boc_speeches_2026.csv"
+    if not boc_2026_cache.exists():
+        rows = []
+        seen_urls: set[str] = set()
+        for page in range(1, 15):
+            list_resp = session.get(
+                BOC_SPEECHES_PAGE_URL.format(page=page), headers=HTTP_HEADERS, timeout=30
+            )
+            if not list_resp.ok:
+                break
+            dates = re.findall(r"<span class=['\"]media-date[^'\"]*['\"]>(.*?)</span>", list_resp.text)
+            items = re.findall(
+                r'<h3[^>]*class="[^"]*media-heading[^"]*"[^>]*>.*?href="([^"]+)"',
+                list_resp.text,
+                re.S,
+            )
+            if not items:
+                break
+            reached_pre_2026 = False
+            for idx, href in enumerate(items):
+                if idx < len(dates):
+                    try:
+                        parsed_dt = datetime.strptime(clean_text(dates[idx]), "%B %d, %Y")
+                        if parsed_dt.year < 2026:
+                            reached_pre_2026 = True
+                            continue
+                        if parsed_dt > datetime.strptime(END_DATE, "%Y-%m-%d"):
+                            continue
+                    except ValueError:
+                        pass
+                if "/multimedia/" in href or href in seen_urls:
+                    continue
+                seen_urls.add(href)
+                sp_resp = session.get(href, headers=HTTP_HEADERS, timeout=30)
+                if not sp_resp.ok:
+                    continue
+                pub_date = _extract_boc_meta_date(sp_resp.text)
+                body = _extract_boc_body(sp_resp.text)
+                if pub_date and "2026-01-01" <= pub_date <= END_DATE and body:
+                    rows.append({"doc_date": pub_date, "url": href, "text": body})
+            if reached_pre_2026:
+                break
+        boc_2026_cache.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame(rows).to_csv(boc_2026_cache, index=False, quoting=csv.QUOTE_ALL)
+
+    boc_2026_raw = pd.read_csv(boc_2026_cache)
+    boc_2026 = pd.DataFrame(
+        {
+            "doc_date": pd.to_datetime(boc_2026_raw["doc_date"], errors="coerce"),
+            "central_bank": "BoC",
+            "doc_type": "speech",
+            "text": boc_2026_raw["text"].map(clean_text),
+        }
+    ).dropna(subset=["doc_date"])
+
+    all_speeches = pd.concat([auf, fed_2026, boc_2026], ignore_index=True)
+    all_speeches = all_speeches[all_speeches["text"].str.len() > 0].copy()
+    all_speeches["dedup_key"] = all_speeches["text"].str[:200]
+    all_speeches = all_speeches.drop_duplicates(["central_bank", "doc_date", "dedup_key"]).drop(
+        columns=["dedup_key"]
+    )
+    return {
+        bank: grp.sort_values("doc_date").reset_index(drop=True)
+        for bank, grp in all_speeches.groupby("central_bank")
+    }
 
 
 # =============================================================================
-# 3. TARGET LABELING, TREND FEATURES & LEAK-FREE ALIGNMENT
+# 4. TARGET LABELING, TREND FEATURES & LEAK-FREE ALIGNMENT
 # =============================================================================
-def build_targets(rates_df: pd.DataFrame) -> pd.DataFrame:
+def build_targets(
+    statements_by_bank: dict[str, pd.DataFrame],
+    bis_rates_by_bank: dict[str, pd.DataFrame],
+) -> pd.DataFrame:
     """
-    Build the 4-class target label for each (central_bank, date) decision row:
-      - increase      (rate_t > rate_{t-1})
-      - decrease      (rate_t < rate_{t-1})
-      - maintain_high (rate_t == rate_{t-1} and rate_t >= past 60-month median)
-      - maintain_low  (rate_t == rate_{t-1} and rate_t <  past 60-month median)
+    Build the 3-class + continuous bps target table from exact meeting dates and BIS daily rates.
 
-    Crucial anti-leakage detail: rolling_median uses .shift(1) BEFORE .rolling() so
-    the threshold only looks at past rates strictly before month t.
+    Uses lookup_date = min(decision_date_i + 3d, decision_date_{i+1} - 1d) to defeat the d+1
+    effective-date shift in BIS WS_CBPOL while preventing overshoot past the next meeting.
     """
     parts = []
-    for _, grp in rates_df.groupby("central_bank"):
-        g = grp.sort_values("date").copy()
-        g["prev_date"] = g["date"].shift(1)               # Previous decision date (t - 1)
-        g["prev_rate"] = g["policy_rate"].shift(1)        # Previous policy rate
-        g["rate_diff"] = g["policy_rate"] - g["prev_rate"]
-
-        # Rolling historical median computed strictly over past observations [t-60, t-1]
-        g["rolling_median"] = (
-            g["policy_rate"]
-            .shift(1)
-            .rolling(window=ROLLING_MEDIAN_WINDOW, min_periods=12)
-            .median()
+    for bank in ("BoC", "Fed"):
+        sched = (
+            statements_by_bank[bank][["doc_date"]]
+            .rename(columns={"doc_date": "date"})
+            .drop_duplicates("date")
+            .sort_values("date")
+            .reset_index(drop=True)
         )
+        sched["central_bank"] = bank
 
-        def classify(row):
-            if pd.isna(row["rate_diff"]) or pd.isna(row["rolling_median"]):
-                return None
-            if row["rate_diff"] > RATE_CHANGE_EPS:
+        bis = bis_rates_by_bank[bank].sort_values("date").reset_index(drop=True)
+        next_dec = sched["date"].shift(-1)
+        three_days = sched["date"] + pd.Timedelta(days=3)
+        capped_next = next_dec - pd.Timedelta(days=1)
+        sched["lookup_date"] = three_days.where(capped_next.isna() | (three_days <= capped_next), capped_next)
+
+        merged = pd.merge_asof(
+            sched.sort_values("lookup_date"),
+            bis.rename(columns={"date": "bis_date"}),
+            left_on="lookup_date",
+            right_on="bis_date",
+            direction="backward",
+        ).sort_values("date").reset_index(drop=True)
+
+        merged["prev_date"] = merged["date"].shift(1)
+        merged["prev_rate"] = merged["policy_rate"].shift(1)
+        merged["days_since_prev"] = (merged["date"] - merged["prev_date"]).dt.days
+        merged["rate_diff"] = merged["policy_rate"] - merged["prev_rate"]
+        merged["rate_change_bps"] = (merged["rate_diff"] * 100.0).round(2)
+
+        def classify(diff: float) -> str:
+            if diff > RATE_CHANGE_EPS:
                 return "increase"
-            if row["rate_diff"] < -RATE_CHANGE_EPS:
+            if diff < -RATE_CHANGE_EPS:
                 return "decrease"
-            return "maintain_high" if row["policy_rate"] >= row["rolling_median"] else "maintain_low"
+            return "maintain"
 
-        g["target"] = g.apply(classify, axis=1)
-        g["target_id"] = g["target"].map(TARGET_MAP)
-        parts.append(g)
+        merged = merged.dropna(subset=["prev_rate", "rate_diff"]).copy()
+        merged["target"] = merged["rate_diff"].map(classify)
+        merged["target_id"] = merged["target"].map(TARGET_MAP)
 
-    # Filter to [START_DATE, END_DATE] AFTER computing rolling medians so early 2000 rows
-    # still have a full 5-year historical median computed from 1995-1999 rates.
-    out = pd.concat(parts, ignore_index=True).dropna(subset=["target"])
-    out = out[out["date"] >= START_DATE]
-    if END_DATE:
-        out = out[out["date"] <= END_DATE]
-    return out.sort_values(["date", "central_bank"]).reset_index(drop=True)
+        # Restrict to [START_DATE, END_DATE] after computing Jan 2001 prev_rate from Dec 2000 anchor.
+        win = merged[(merged["date"] >= START_DATE) & (merged["date"] <= END_DATE)].copy()
+
+        # Assertion 1: annual decision counts (>= 8 for 2001-2025, 7 for 2026 through Oct 28).
+        yr_counts = win["date"].dt.year.value_counts().to_dict()
+        for yr in range(2001, 2026):
+            assert yr_counts.get(yr, 0) >= 8, f"{bank} year {yr} only has {yr_counts.get(yr, 0)} decisions"
+        assert yr_counts.get(2026, 0) == 7, f"{bank} 2026 expected 7 decisions, got {yr_counts.get(2026, 0)}"
+
+        # Assertion 2: 100% of BIS daily rate changes (>= START_DATE..END_DATE) fall within [0, 3] days of a decision.
+        bis_diff = bis["policy_rate"].diff().abs()
+        bis_changes = bis[
+            (bis["date"] >= START_DATE) & (bis["date"] <= END_DATE) & (bis_diff > RATE_CHANGE_EPS)
+        ]
+        dec_dates = win["date"].tolist()
+        for chg_date in bis_changes["date"]:
+            matched = any(0 <= (chg_date - dd).days <= 3 for dd in dec_dates)
+            assert matched, f"Unmatched BIS {bank} rate change on {chg_date.date()}"
+
+        parts.append(win.drop(columns=["lookup_date", "bis_date", "rate_diff"]))
+
+    out = pd.concat(parts, ignore_index=True).sort_values(["date", "central_bank"]).reset_index(drop=True)
+    out["days_since_prev"] = out["days_since_prev"].astype(int)
+    return out
 
 
 def add_trend_features(series_df: pd.DataFrame, factor: str) -> tuple[pd.DataFrame, list[str]]:
-    """
-    Compute 6 central-bank trend features on a raw FRED series BEFORE merging:
-      1. Level          ({f})           -> latest available reading
-      2. 1-period chg   (_chg_1m/1q)    -> immediate momentum
-      3. Short-term chg (_chg_3m/2q)    -> quarterly / half-year acceleration
-      4. 1-year chg     (_chg_12m/4q)   -> year-over-year direction
-      5. Rolling mean   (_roll6m/4q)    -> smoothed underlying trend (filters noise)
-      6. Trend gap      (_vs_roll6m/4q) -> how far the latest reading sits above/below trend
-    """
+    """Compute 6 trend features per macro series before merging."""
     s = series_df.copy()
     is_quarterly = factor in QUARTERLY_FACTORS
     is_index = factor in INDEX_FACTORS
-
-    # Pick matching horizons: monthly (1m, 3m, 12m, 6m mean) vs quarterly (1q, 2q, 4q, 4q mean)
     p_short, p_year, p_roll = (2, 4, 4) if is_quarterly else (3, 12, 6)
     unit = "q" if is_quarterly else "m"
 
     def change(col: pd.Series, periods: int) -> pd.Series:
-        # Index series (stocks, housing) use % return; rate/growth series use arithmetic diff
         return col.pct_change(periods) * 100.0 if is_index else col.diff(periods)
 
     c1 = f"{factor}_chg_1{unit}"
@@ -294,26 +639,22 @@ def add_trend_features(series_df: pd.DataFrame, factor: str) -> tuple[pd.DataFra
     s[c_year] = change(s[factor], p_year)
     s[c_roll] = s[factor].rolling(window=p_roll, min_periods=2).mean()
     s[c_gap] = s[factor] - s[c_roll]
-
     return s, [factor, c1, c_short, c_year, c_roll, c_gap]
 
 
-def attach_macro_factor(base_df: pd.DataFrame, factor: str, series_map: dict[str, str]) -> tuple[pd.DataFrame, list[str]]:
-    """
-    Align one macro factor to every decision date with uniform, leak-free calendar lags:
-      - Monthly factors (+1 month): e.g., Feb obs (2023-02-01) becomes available on 2023-03-01.
-      - Quarterly factors (+3 months): e.g., Q1 obs (2023-01-01) becomes available on 2023-04-01.
-
-    merge_asof(..., direction="backward") picks the most recent available_date <= decision date.
-    """
-    lag_months = 3 if factor in QUARTERLY_FACTORS else 1
+def attach_macro_factor(
+    session: requests.Session,
+    base_df: pd.DataFrame,
+    factor: str,
+    series_map: dict[str, tuple[str, str, bool]],
+) -> tuple[pd.DataFrame, list[str]]:
+    """Align one macro factor to every decision date with uniform 2m/6m calendar lags."""
+    lag_months = QUARTERLY_LAG_MONTHS if factor in QUARTERLY_FACTORS else MONTHLY_LAG_MONTHS
     parts, feat_cols = [], []
 
     for bank, grp in base_df.groupby("central_bank"):
-        s = fetch_fred_series(series_map[bank]).rename(columns={"date": "obs_date", "value": factor})
+        s = fetch_macro_series(session, series_map[bank]).rename(columns={"date": "obs_date", "value": factor})
         s, feat_cols = add_trend_features(s, factor)
-
-        # Shift observation date forward by exact calendar lag to form available_date
         s["available_date"] = s["obs_date"].apply(lambda d: d + pd.DateOffset(months=lag_months))
 
         merged = pd.merge_asof(
@@ -324,101 +665,140 @@ def attach_macro_factor(base_df: pd.DataFrame, factor: str, series_map: dict[str
             direction="backward",
         )
 
-        # Hard runtime guardrail: fail immediately if any macro obs_date is not strictly earlier
         valid = merged.dropna(subset=["obs_date"])
-        assert (valid["obs_date"] < valid["date"]).all(), f"Look-ahead bias detected in {factor} ({bank})"
+        assert (valid["obs_date"] < valid["date"]).all(), f"obs_date look-ahead in {factor} ({bank})"
+        assert (valid["available_date"] <= valid["date"]).all(), f"available_date look-ahead in {factor} ({bank})"
         parts.append(merged.drop(columns=["obs_date", "available_date"]))
 
-    # Sort identically to base_df so columns align 1-to-1 when copied into composite_dataset
     aligned = pd.concat(parts, ignore_index=True).sort_values(["date", "central_bank"]).reset_index(drop=True)
     return aligned, feat_cols
 
 
 def align_communications(base_df: pd.DataFrame, docs_df: pd.DataFrame, bank: str) -> pd.DataFrame:
     """
-    Map each speech/statement to the NEXT upcoming rate decision so NLP predicts future moves:
-      - Window: prev_date <= doc_date < decision_date
-      - Example: a statement released on 2023-02-01 or 2023-02-15 is mapped to predict 2023-03-01.
-      - allow_exact_matches=False ensures a doc released ON 2023-03-01 predicts 2023-04-01, not 2023-03-01.
+    Align statements and speeches strictly forward onto the NEXT policy decision:
+      prev_date <= doc_date < decision_date (allow_exact_matches=False).
     """
-    bank_dec = base_df[base_df["central_bank"] == bank].sort_values("date").rename(columns={"date": "decision_date"})
+    bank_dec = (
+        base_df[base_df["central_bank"] == bank]
+        .sort_values("date")
+        .rename(columns={"date": "decision_date"})
+    )
     merged = pd.merge_asof(
         docs_df.sort_values("doc_date"),
-        bank_dec[["decision_date", "prev_date", "target", "target_id"]],
+        bank_dec[["decision_date", "prev_date", "target", "target_id", "rate_change_bps"]],
         left_on="doc_date",
         right_on="decision_date",
         direction="forward",
         allow_exact_matches=False,
     )
-
-    # Drop documents outside [START_DATE, END_DATE] or before the first prev_date
     merged = merged.dropna(subset=["decision_date"])
     merged = merged[merged["doc_date"] >= merged["prev_date"]]
 
-    # Hard runtime guardrail: every document must strictly precede the decision it predicts
     assert (merged["doc_date"] < merged["decision_date"]).all(), f"Look-ahead bias in {bank} comms"
+    assert (merged["doc_date"] >= merged["prev_date"]).all(), f"Window violation in {bank} comms"
 
-    cols = ["decision_date", "central_bank", "doc_date", "doc_type", "target", "target_id", "text"]
-    return merged[cols].sort_values(["decision_date", "doc_date"]).reset_index(drop=True)
+    cols = [
+        "decision_date",
+        "central_bank",
+        "doc_date",
+        "doc_type",
+        "target",
+        "target_id",
+        "rate_change_bps",
+        "text",
+    ]
+    return merged[cols].sort_values(["decision_date", "doc_date", "doc_type"]).reset_index(drop=True)
 
 
 # =============================================================================
-# 4. MAIN PIPELINE
+# 5. MAIN PIPELINE
 # =============================================================================
 def main() -> None:
     PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
-    core_cols = ["date", "central_bank", "policy_rate", "prev_rate", "rolling_median", "target", "target_id"]
+    core_cols = [
+        "date",
+        "central_bank",
+        "prev_rate",
+        "days_since_prev",
+        "policy_rate",
+        "rate_change_bps",
+        "target",
+        "target_id",
+    ]
 
-    # Step 1: Build master target table (576 monthly rows: 288 BoC + 288 Fed)
-    print("1/4 Loading policy rates & building 4-class targets...")
-    base = build_targets(load_policy_rates())
-    print(f"    Base rows: {len(base)} | Banks: {base['central_bank'].value_counts().to_dict()}")
-    print(f"    Class balance: {base['target'].value_counts().to_dict()}")
+    with requests.Session() as session:
+        print("1/4 Loading BIS daily policy rates & BoC/Fed decision statements...")
+        bis_rates = {cc_name: fetch_bis_daily_rates(session, cc) for cc_name, cc in [("BoC", "CA"), ("Fed", "US")]}
+        statements = {
+            "BoC": load_boc_statements(session),
+            "Fed": load_fed_statements(session),
+        }
+        base = build_targets(statements, bis_rates)
+        print(f"    Base rows: {len(base)} | Banks: {base['central_bank'].value_counts().to_dict()}")
+        print(f"    Class balance: {base['target'].value_counts().to_dict()}")
 
-    # Step 2: Pull each FRED/BIS indicator, compute 6 trend features, save independent CSV,
-    #         and copy those 6 columns into the composite table
-    print("2/4 Fetching & aligning FRED/BIS macro factors (uniform 1m/1q lags + trends)...")
-    composite = base.copy()
-    all_macro_cols = []
-    for factor, series_map in FRED_SERIES.items():
-        factor_df, feat_cols = attach_macro_factor(base, factor, series_map)
-        out_path = PROCESSED_DIR / f"factor_{factor}.csv"
-        factor_df[core_cols + feat_cols].dropna().to_csv(out_path, index=False)
+        print("2/4 Fetching & aligning macro factors (+2m monthly / +6m quarterly lags)...")
+        composite = base.copy()
+        all_macro_cols: list[str] = []
+        for factor, series_map in MACRO_SERIES.items():
+            factor_df, feat_cols = attach_macro_factor(session, base, factor, series_map)
+            factor_clean = factor_df[core_cols + feat_cols]
+            assert not factor_clean.isna().any().any(), f"NaNs found in factor_{factor}.csv"
 
-        composite[feat_cols] = factor_df[feat_cols].values
-        all_macro_cols.extend(feat_cols)
+            out_path = PROCESSED_DIR / f"factor_{factor}.csv"
+            factor_clean.to_csv(out_path, index=False)
+            composite[feat_cols] = factor_df[feat_cols].values
+            all_macro_cols.extend(feat_cols)
 
-        lag_label = "prev quarter" if factor in QUARTERLY_FACTORS else "prev month"
-        print(f"    Saved {out_path.name} ({len(factor_df.dropna(subset=feat_cols))} rows, {len(feat_cols)} features, lag={lag_label})")
+            lag_label = f"+{QUARTERLY_LAG_MONTHS}m" if factor in QUARTERLY_FACTORS else f"+{MONTHLY_LAG_MONTHS}m"
+            print(f"    Saved {out_path.name} ({len(factor_clean)} rows, {len(feat_cols)} features, lag={lag_label})")
 
-    # Step 3: Align Fed statements & BoC speeches to the NEXT decision date.
-    #         Written with QUOTE_ALL so commas/quotes inside text never shift CSV columns.
-    print("3/4 Aligning Fed statements & BoC speeches (identical 7-column schema)...")
-    fed_aligned = align_communications(base, load_fed_statements(), "Fed")
-    boc_aligned = align_communications(base, load_boc_speeches(), "BoC")
+        print("3/4 Loading & aligning BoC/Fed statements + speeches (prev_date <= doc_date < decision_date)...")
+        speeches = load_all_speeches(session)
+        comms_outputs: dict[str, pd.DataFrame] = {}
+        for bank in ("BoC", "Fed"):
+            combined_docs = pd.concat([statements[bank], speeches[bank]], ignore_index=True)
+            aligned = align_communications(base, combined_docs, bank)
+            out_path = PROCESSED_DIR / f"factor_communications_{bank.lower()}.csv"
+            aligned.to_csv(out_path, index=False, quoting=csv.QUOTE_ALL)
+            comms_outputs[bank] = aligned
+            counts_by_type = aligned["doc_type"].value_counts().to_dict()
+            print(f"    Saved {out_path.name} ({len(aligned)} rows: {counts_by_type})")
 
-    fed_path = PROCESSED_DIR / "factor_communications_fed.csv"
-    boc_path = PROCESSED_DIR / "factor_communications_boc.csv"
-    fed_aligned.to_csv(fed_path, index=False, quoting=csv.QUOTE_ALL)
-    boc_aligned.to_csv(boc_path, index=False, quoting=csv.QUOTE_ALL)
-    print(f"    Saved {fed_path.name} ({len(fed_aligned)} statements)")
-    print(f"    Saved {boc_path.name} ({len(boc_aligned)} speeches)")
+        print("4/4 Writing composite_dataset.csv...")
+        all_comms = pd.concat(list(comms_outputs.values()), ignore_index=True)
+        stmt_counts = (
+            all_comms[all_comms["doc_type"] == "statement"]
+            .groupby(["decision_date", "central_bank"])
+            .size()
+            .rename("statement_count")
+        )
+        speech_counts = (
+            all_comms[all_comms["doc_type"] == "speech"]
+            .groupby(["decision_date", "central_bank"])
+            .size()
+            .rename("speech_count")
+        )
+        counts_df = pd.concat([stmt_counts, speech_counts], axis=1).fillna(0).astype(int).reset_index()
 
-    # Step 4: Save the numeric composite base (36 macro features + comms_count).
-    #         After RoBERTa scores the two comms CSVs, aggregate by (decision_date, central_bank)
-    #         and left-join onto composite_dataset.csv on (date, central_bank).
-    print("4/4 Saving composite macro base (ready to merge RoBERTa scores)...")
-    all_comms = pd.concat([fed_aligned, boc_aligned], ignore_index=True)
-    counts = all_comms.groupby(["decision_date", "central_bank"]).size().rename("comms_count").reset_index()
-    composite = composite.merge(
-        counts, left_on=["date", "central_bank"], right_on=["decision_date", "central_bank"], how="left"
-    ).drop(columns=["decision_date"])
-    composite["comms_count"] = composite["comms_count"].fillna(0).astype(int)
+        composite = composite.merge(
+            counts_df,
+            left_on=["date", "central_bank"],
+            right_on=["decision_date", "central_bank"],
+            how="left",
+        ).drop(columns=["decision_date"])
+        for col in ("statement_count", "speech_count"):
+            composite[col] = composite[col].fillna(0).astype(int)
+        composite["comms_count"] = composite["statement_count"] + composite["speech_count"]
 
-    comp_path = PROCESSED_DIR / "composite_dataset.csv"
-    composite_clean = composite[core_cols + all_macro_cols + ["comms_count"]].dropna(subset=all_macro_cols)
-    composite_clean.to_csv(comp_path, index=False)
-    print(f"    Saved {comp_path.name} ({len(composite_clean)} rows, {len(all_macro_cols)} macro features)")
+        final_cols = core_cols + all_macro_cols + ["statement_count", "speech_count", "comms_count"]
+        composite_clean = composite[final_cols]
+        assert not composite_clean.isna().any().any(), "NaNs found in composite_dataset.csv"
+
+        comp_path = PROCESSED_DIR / "composite_dataset.csv"
+        composite_clean.to_csv(comp_path, index=False)
+        print(f"    Saved {comp_path.name} ({len(composite_clean)} rows, {len(all_macro_cols)} macro features)")
 
 
 if __name__ == "__main__":
