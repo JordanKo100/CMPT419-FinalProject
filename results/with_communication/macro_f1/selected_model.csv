@@ -1,0 +1,3 @@
+central_bank,selected_model,selection_metric,mean_validation_score,selection_basis
+BoC,BoC__composite_full__lightgbm,macro_f1,0.3204878532609626,mean inner-validation score for this bank; outer test metrics were not used
+Fed,Fed__communications_only__ordinal_probit,macro_f1,0.35004083218368937,mean inner-validation score for this bank; outer test metrics were not used

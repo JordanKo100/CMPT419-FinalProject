@@ -1,0 +1,57 @@
+model,model_family,central_bank,fold_start_year,best_params,tuning_metric,tuning_score,tuned_on_validation_year
+BoC__composite_full__logistic,logistic,BoC,2020,"{""C"": 0.03}",log_loss,0.8637839944226017,2019
+BoC__composite_full__logistic,logistic,BoC,2021,"{""C"": 0.03}",log_loss,1.6569318849417765,2020
+BoC__composite_full__logistic,logistic,BoC,2022,"{""C"": 0.03}",log_loss,2.201999572551804,2021
+BoC__composite_full__logistic,logistic,BoC,2023,"{""C"": 0.03}",log_loss,0.5876971238564354,2022
+BoC__composite_full__logistic,logistic,BoC,2024,"{""C"": 0.03}",log_loss,2.998878443244819,2023
+BoC__composite_full__logistic,logistic,BoC,2025,"{""C"": 0.03}",log_loss,1.6624430421997787,2024
+BoC__composite_full__logistic,logistic,BoC,2026,"{""C"": 0.03}",log_loss,1.1433585656654088,2025
+BoC__composite_full__lightgbm,lightgbm,BoC,2020,"{""colsample_bytree"": 0.8, ""max_depth"": 3, ""min_child_samples"": 5, ""n_estimators"": 150, ""num_leaves"": 7, ""reg_lambda"": 1.0, ""subsample"": 0.8}",log_loss,0.6202680195980301,2019
+BoC__composite_full__lightgbm,lightgbm,BoC,2021,"{""colsample_bytree"": 0.8, ""max_depth"": 3, ""min_child_samples"": 5, ""n_estimators"": 150, ""num_leaves"": 7, ""reg_lambda"": 1.0, ""subsample"": 0.8}",log_loss,1.19817232891342,2020
+BoC__composite_full__lightgbm,lightgbm,BoC,2022,"{""colsample_bytree"": 0.8, ""max_depth"": 3, ""min_child_samples"": 5, ""n_estimators"": 150, ""num_leaves"": 7, ""reg_lambda"": 1.0, ""subsample"": 0.8}",log_loss,0.5587404273019854,2021
+BoC__composite_full__lightgbm,lightgbm,BoC,2023,"{""colsample_bytree"": 0.8, ""max_depth"": 3, ""min_child_samples"": 5, ""n_estimators"": 150, ""num_leaves"": 7, ""reg_lambda"": 1.0, ""subsample"": 0.8}",log_loss,1.147585338817382,2022
+BoC__composite_full__lightgbm,lightgbm,BoC,2024,"{""colsample_bytree"": 0.8, ""max_depth"": 3, ""min_child_samples"": 5, ""n_estimators"": 150, ""num_leaves"": 7, ""reg_lambda"": 1.0, ""subsample"": 0.8}",log_loss,0.7870905284993542,2023
+BoC__composite_full__lightgbm,lightgbm,BoC,2025,"{""colsample_bytree"": 0.8, ""max_depth"": 3, ""min_child_samples"": 5, ""n_estimators"": 150, ""num_leaves"": 7, ""reg_lambda"": 1.0, ""subsample"": 0.8}",log_loss,1.6098219928886177,2024
+BoC__composite_full__lightgbm,lightgbm,BoC,2026,"{""colsample_bytree"": 0.8, ""max_depth"": 5, ""min_child_samples"": 5, ""n_estimators"": 350, ""num_leaves"": 15, ""reg_lambda"": 1.0, ""subsample"": 0.8}",log_loss,0.8438075495827775,2025
+BoC__composite_full__xgboost,xgboost,BoC,2020,"{""colsample_bytree"": 0.8, ""learning_rate"": 0.04, ""max_depth"": 2, ""min_child_weight"": 2, ""n_estimators"": 150, ""subsample"": 0.8}",log_loss,0.46127702304004325,2019
+BoC__composite_full__xgboost,xgboost,BoC,2021,"{""colsample_bytree"": 0.8, ""learning_rate"": 0.04, ""max_depth"": 2, ""min_child_weight"": 2, ""n_estimators"": 150, ""subsample"": 0.8}",log_loss,1.0121282566563967,2020
+BoC__composite_full__xgboost,xgboost,BoC,2022,"{""colsample_bytree"": 0.8, ""learning_rate"": 0.025, ""max_depth"": 4, ""min_child_weight"": 2, ""n_estimators"": 300, ""subsample"": 0.8}",log_loss,0.276139361305627,2021
+BoC__composite_full__xgboost,xgboost,BoC,2023,"{""colsample_bytree"": 0.8, ""learning_rate"": 0.025, ""max_depth"": 4, ""min_child_weight"": 2, ""n_estimators"": 300, ""subsample"": 0.8}",log_loss,1.2167780484354302,2022
+BoC__composite_full__xgboost,xgboost,BoC,2024,"{""colsample_bytree"": 0.8, ""learning_rate"": 0.04, ""max_depth"": 2, ""min_child_weight"": 2, ""n_estimators"": 150, ""subsample"": 0.8}",log_loss,0.9385335823435166,2023
+BoC__composite_full__xgboost,xgboost,BoC,2025,"{""colsample_bytree"": 0.8, ""learning_rate"": 0.04, ""max_depth"": 2, ""min_child_weight"": 2, ""n_estimators"": 150, ""subsample"": 0.8}",log_loss,1.4690626931851665,2024
+BoC__composite_full__xgboost,xgboost,BoC,2026,"{""colsample_bytree"": 0.8, ""learning_rate"": 0.04, ""max_depth"": 2, ""min_child_weight"": 2, ""n_estimators"": 150, ""subsample"": 0.8}",log_loss,1.023406356624857,2025
+BoC__composite_full__ordinal_probit,ordinal_probit,BoC,2020,"{""maxiter"": 500, ""method"": ""bfgs""}",log_loss,0.3105347960447448,2019
+BoC__composite_full__ordinal_probit,ordinal_probit,BoC,2021,"{""maxiter"": 500, ""method"": ""bfgs""}",log_loss,6.395851680485663,2020
+BoC__composite_full__ordinal_probit,ordinal_probit,BoC,2022,"{""maxiter"": 500, ""method"": ""bfgs""}",log_loss,11.766478812191144,2021
+BoC__composite_full__ordinal_probit,ordinal_probit,BoC,2023,"{""maxiter"": 500, ""method"": ""bfgs""}",log_loss,6.076352871870303,2022
+BoC__composite_full__ordinal_probit,ordinal_probit,BoC,2024,"{""maxiter"": 500, ""method"": ""bfgs""}",log_loss,1.8169008630756922,2023
+BoC__composite_full__ordinal_probit,ordinal_probit,BoC,2025,"{""maxiter"": 500, ""method"": ""bfgs""}",log_loss,1.2473200746821893,2024
+BoC__composite_full__ordinal_probit,ordinal_probit,BoC,2026,"{""maxiter"": 500, ""method"": ""bfgs""}",log_loss,1.2743312437902818,2025
+Fed__composite_full__logistic,logistic,Fed,2020,"{""C"": 0.03}",log_loss,1.2810502761145344,2019
+Fed__composite_full__logistic,logistic,Fed,2021,"{""C"": 0.03}",log_loss,1.7065484708190441,2020
+Fed__composite_full__logistic,logistic,Fed,2022,"{""C"": 0.03}",log_loss,2.6346201308585653,2021
+Fed__composite_full__logistic,logistic,Fed,2023,"{""C"": 0.03}",log_loss,0.460770109383101,2022
+Fed__composite_full__logistic,logistic,Fed,2024,"{""C"": 0.03}",log_loss,1.277146644363058,2023
+Fed__composite_full__logistic,logistic,Fed,2025,"{""C"": 0.3}",log_loss,0.7959547674466794,2024
+Fed__composite_full__logistic,logistic,Fed,2026,"{""C"": 3.0}",log_loss,0.6136580682133517,2025
+Fed__composite_full__lightgbm,lightgbm,Fed,2020,"{""colsample_bytree"": 0.8, ""max_depth"": 3, ""min_child_samples"": 5, ""n_estimators"": 150, ""num_leaves"": 7, ""reg_lambda"": 1.0, ""subsample"": 0.8}",log_loss,1.7558453401353027,2019
+Fed__composite_full__lightgbm,lightgbm,Fed,2021,"{""colsample_bytree"": 0.8, ""max_depth"": 3, ""min_child_samples"": 5, ""n_estimators"": 150, ""num_leaves"": 7, ""reg_lambda"": 1.0, ""subsample"": 0.8}",log_loss,0.534285477731226,2020
+Fed__composite_full__lightgbm,lightgbm,Fed,2022,"{""colsample_bytree"": 0.8, ""max_depth"": 3, ""min_child_samples"": 5, ""n_estimators"": 150, ""num_leaves"": 7, ""reg_lambda"": 1.0, ""subsample"": 0.8}",log_loss,1.4780283194495234,2021
+Fed__composite_full__lightgbm,lightgbm,Fed,2023,"{""colsample_bytree"": 0.8, ""max_depth"": 5, ""min_child_samples"": 5, ""n_estimators"": 350, ""num_leaves"": 15, ""reg_lambda"": 1.0, ""subsample"": 0.8}",log_loss,1.2320588855592152,2022
+Fed__composite_full__lightgbm,lightgbm,Fed,2024,"{""colsample_bytree"": 0.8, ""max_depth"": 5, ""min_child_samples"": 5, ""n_estimators"": 350, ""num_leaves"": 15, ""reg_lambda"": 1.0, ""subsample"": 0.8}",log_loss,1.1159342213775696,2023
+Fed__composite_full__lightgbm,lightgbm,Fed,2025,"{""colsample_bytree"": 0.8, ""max_depth"": 5, ""min_child_samples"": 5, ""n_estimators"": 350, ""num_leaves"": 15, ""reg_lambda"": 1.0, ""subsample"": 0.8}",log_loss,0.41606922463129703,2024
+Fed__composite_full__lightgbm,lightgbm,Fed,2026,"{""colsample_bytree"": 0.8, ""max_depth"": 4, ""min_child_samples"": 5, ""n_estimators"": 250, ""num_leaves"": 15, ""reg_lambda"": 1.0, ""subsample"": 0.8}",log_loss,1.5161938565753184,2025
+Fed__composite_full__xgboost,xgboost,Fed,2020,"{""colsample_bytree"": 0.8, ""learning_rate"": 0.025, ""max_depth"": 4, ""min_child_weight"": 2, ""n_estimators"": 300, ""subsample"": 0.8}",log_loss,1.4340144047921828,2019
+Fed__composite_full__xgboost,xgboost,Fed,2021,"{""colsample_bytree"": 0.8, ""learning_rate"": 0.04, ""max_depth"": 3, ""min_child_weight"": 2, ""n_estimators"": 250, ""subsample"": 0.8}",log_loss,0.5862090455746358,2020
+Fed__composite_full__xgboost,xgboost,Fed,2022,"{""colsample_bytree"": 0.8, ""learning_rate"": 0.025, ""max_depth"": 4, ""min_child_weight"": 2, ""n_estimators"": 300, ""subsample"": 0.8}",log_loss,0.4525839292439946,2021
+Fed__composite_full__xgboost,xgboost,Fed,2023,"{""colsample_bytree"": 0.8, ""learning_rate"": 0.04, ""max_depth"": 2, ""min_child_weight"": 2, ""n_estimators"": 150, ""subsample"": 0.8}",log_loss,1.0166492872302997,2022
+Fed__composite_full__xgboost,xgboost,Fed,2024,"{""colsample_bytree"": 0.8, ""learning_rate"": 0.04, ""max_depth"": 2, ""min_child_weight"": 2, ""n_estimators"": 150, ""subsample"": 0.8}",log_loss,1.2046503077640924,2023
+Fed__composite_full__xgboost,xgboost,Fed,2025,"{""colsample_bytree"": 0.8, ""learning_rate"": 0.025, ""max_depth"": 4, ""min_child_weight"": 2, ""n_estimators"": 300, ""subsample"": 0.8}",log_loss,0.5753243470575218,2024
+Fed__composite_full__xgboost,xgboost,Fed,2026,"{""colsample_bytree"": 0.8, ""learning_rate"": 0.04, ""max_depth"": 2, ""min_child_weight"": 2, ""n_estimators"": 150, ""subsample"": 0.8}",log_loss,1.031373981505162,2025
+Fed__composite_full__ordinal_probit,ordinal_probit,Fed,2020,"{""maxiter"": 500, ""method"": ""bfgs""}",log_loss,7.895931457762954,2019
+Fed__composite_full__ordinal_probit,ordinal_probit,Fed,2021,"{""maxiter"": 500, ""method"": ""bfgs""}",log_loss,7.8943564102568855,2020
+Fed__composite_full__ordinal_probit,ordinal_probit,Fed,2022,"{""maxiter"": 500, ""method"": ""bfgs""}",log_loss,12.277116876667556,2021
+Fed__composite_full__ordinal_probit,ordinal_probit,Fed,2023,"{""maxiter"": 500, ""method"": ""bfgs""}",log_loss,2.590532073251064,2022
+Fed__composite_full__ordinal_probit,ordinal_probit,Fed,2024,"{""maxiter"": 500, ""method"": ""bfgs""}",log_loss,4.172739410906056,2023
+Fed__composite_full__ordinal_probit,ordinal_probit,Fed,2025,"{""maxiter"": 500, ""method"": ""bfgs""}",log_loss,0.3252001425922155,2024
+Fed__composite_full__ordinal_probit,ordinal_probit,Fed,2026,"{""maxiter"": 500, ""method"": ""bfgs""}",log_loss,1.9839714891171725,2025

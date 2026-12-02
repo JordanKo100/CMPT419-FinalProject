@@ -2,3 +2,9 @@ pandas==3.1.1
 numpy==2.5.5
 requests==2.34.2
 pyarrow==26.0.1
+scikit-learn>=1.4,<2
+matplotlib>=3.8,<4
+matplotlib>=3.8,<4
+lightgbm>=4.0,<5
+xgboost>=2.0,<4
+statsmodels>=0.14,<1
