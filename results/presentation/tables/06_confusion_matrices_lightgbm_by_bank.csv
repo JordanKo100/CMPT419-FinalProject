@@ -1,0 +1,37 @@
+central_bank,feature_configuration,config_label,actual_class,predicted_class,count,row_pct,bank_total_decisions,opposite_direction_errors_total,adjacent_errors_total
+BoC,all_factors,All 6 Macro Factors,decrease,decrease,8,0.6667,57,0,15
+BoC,all_factors,All 6 Macro Factors,decrease,maintain,4,0.3333,57,0,15
+BoC,all_factors,All 6 Macro Factors,decrease,increase,0,0.0,57,0,15
+BoC,all_factors,All 6 Macro Factors,maintain,decrease,5,0.1471,57,0,15
+BoC,all_factors,All 6 Macro Factors,maintain,maintain,27,0.7941,57,0,15
+BoC,all_factors,All 6 Macro Factors,maintain,increase,2,0.0588,57,0,15
+BoC,all_factors,All 6 Macro Factors,increase,decrease,0,0.0,57,0,15
+BoC,all_factors,All 6 Macro Factors,increase,maintain,4,0.3636,57,0,15
+BoC,all_factors,All 6 Macro Factors,increase,increase,7,0.6364,57,0,15
+BoC,all_factors_plus_sentiment,All 6 Factors + Comms,decrease,decrease,6,0.5,57,0,14
+BoC,all_factors_plus_sentiment,All 6 Factors + Comms,decrease,maintain,6,0.5,57,0,14
+BoC,all_factors_plus_sentiment,All 6 Factors + Comms,decrease,increase,0,0.0,57,0,14
+BoC,all_factors_plus_sentiment,All 6 Factors + Comms,maintain,decrease,3,0.0882,57,0,14
+BoC,all_factors_plus_sentiment,All 6 Factors + Comms,maintain,maintain,29,0.8529,57,0,14
+BoC,all_factors_plus_sentiment,All 6 Factors + Comms,maintain,increase,2,0.0588,57,0,14
+BoC,all_factors_plus_sentiment,All 6 Factors + Comms,increase,decrease,0,0.0,57,0,14
+BoC,all_factors_plus_sentiment,All 6 Factors + Comms,increase,maintain,3,0.2727,57,0,14
+BoC,all_factors_plus_sentiment,All 6 Factors + Comms,increase,increase,8,0.7273,57,0,14
+Fed,all_factors,All 6 Macro Factors,decrease,decrease,5,0.625,56,0,16
+Fed,all_factors,All 6 Macro Factors,decrease,maintain,3,0.375,56,0,16
+Fed,all_factors,All 6 Macro Factors,decrease,increase,0,0.0,56,0,16
+Fed,all_factors,All 6 Macro Factors,maintain,decrease,5,0.1389,56,0,16
+Fed,all_factors,All 6 Macro Factors,maintain,maintain,27,0.75,56,0,16
+Fed,all_factors,All 6 Macro Factors,maintain,increase,4,0.1111,56,0,16
+Fed,all_factors,All 6 Macro Factors,increase,decrease,0,0.0,56,0,16
+Fed,all_factors,All 6 Macro Factors,increase,maintain,4,0.3333,56,0,16
+Fed,all_factors,All 6 Macro Factors,increase,increase,8,0.6667,56,0,16
+Fed,all_factors_plus_sentiment,All 6 Factors + Comms,decrease,decrease,5,0.625,56,0,13
+Fed,all_factors_plus_sentiment,All 6 Factors + Comms,decrease,maintain,3,0.375,56,0,13
+Fed,all_factors_plus_sentiment,All 6 Factors + Comms,decrease,increase,0,0.0,56,0,13
+Fed,all_factors_plus_sentiment,All 6 Factors + Comms,maintain,decrease,5,0.1389,56,0,13
+Fed,all_factors_plus_sentiment,All 6 Factors + Comms,maintain,maintain,29,0.8056,56,0,13
+Fed,all_factors_plus_sentiment,All 6 Factors + Comms,maintain,increase,2,0.0556,56,0,13
+Fed,all_factors_plus_sentiment,All 6 Factors + Comms,increase,decrease,0,0.0,56,0,13
+Fed,all_factors_plus_sentiment,All 6 Factors + Comms,increase,maintain,3,0.25,56,0,13
+Fed,all_factors_plus_sentiment,All 6 Factors + Comms,increase,increase,9,0.75,56,0,13

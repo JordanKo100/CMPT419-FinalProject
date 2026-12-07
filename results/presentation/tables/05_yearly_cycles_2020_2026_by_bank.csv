@@ -1,0 +1,15 @@
+central_bank,test_year,cycle_regime,n_decisions,n_decrease,n_maintain,n_increase,lgbm_brier_macro_only,lgbm_brier_plus_comms,lgbm_log_loss_macro_only,lgbm_log_loss_plus_comms,lgbm_accuracy_macro_only,lgbm_accuracy_plus_comms
+BoC,2020,COVID Emergency Cuts,10,3,7,0,0.1914,0.2104,0.6938,0.7634,0.9,0.9
+BoC,2021,Near-Zero Hold,8,0,8,0,0.0037,0.0223,0.0359,0.0525,1.0,1.0
+BoC,2022,Rapid Tightening,8,0,1,7,0.4298,0.2365,0.8699,0.3961,0.75,0.875
+BoC,2023,Pause-and-Resume Pivot,8,0,5,3,0.6568,0.571,1.7166,1.448,0.625,0.625
+BoC,2024,Easing Pivot & Cuts,8,5,3,0,0.5402,0.6245,1.7777,2.0132,0.75,0.625
+BoC,2025,Easing-to-Hold Transition,8,4,4,0,0.6664,0.6543,1.1418,1.1302,0.625,0.5
+BoC,2026,Hold-to-Hike Turn,7,0,6,1,0.484,0.227,0.717,0.3711,0.4286,0.7143
+Fed,2020,COVID Emergency Cuts,9,2,7,0,0.2552,0.4089,0.7743,1.0774,0.8889,0.7778
+Fed,2021,Near-Zero Hold,8,0,8,0,0.1517,0.0115,0.229,0.0455,0.875,1.0
+Fed,2022,Rapid Tightening,8,0,1,7,0.2845,0.2893,0.6348,0.5917,0.875,0.875
+Fed,2023,Tightening-to-Pause Pivot,8,0,4,4,0.8558,0.5794,1.789,1.1827,0.5,0.625
+Fed,2024,Late-Year Easing Pivot,8,3,5,0,0.2545,0.2906,0.8214,0.9351,0.875,0.875
+Fed,2025,Resumed Easing & Pause,8,3,5,0,0.7682,0.6708,1.5293,1.3539,0.5,0.625
+Fed,2026,Hold-to-Hike Turn,7,0,6,1,0.8573,0.6593,1.2736,1.3279,0.4286,0.5714
