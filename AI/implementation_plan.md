@@ -1,11 +1,13 @@
 # Implementation Plan: Python 3.11 `venv`, Leak-Free Dataset Processing & Probabilistic Model Blueprint
 
 ## Goal Description
+
 Create a clean Python `3.11` virtual environment (`./venv`) and execute **strictly Stage 1 dataset processing** (zero model code created in this pass) to produce verified, leak-free datasets under `data/processed/` (`2001-01-01` to `2026-10-31`) for Bank of Canada (BoC) and Federal Reserve (Fed) rate forecasting.
 
 In parallel, this plan locks down the downstream modeling layout so the datasets support:
-1. **Probabilistic outputs (`[P(decrease), P(maintain), P(increase)]` + `rate_change_bps`)** across **every** model — directly addressing professor feedback regarding differentiation from Bernoth (2025) by giving debt-securities analysts/traders calibrated probabilities rather than hard labels alone.
-2. **Dual NLP outputs** — `FOMC-RoBERTa` extracts **hawkish / dovish / neutral stance features** (`stmt_*`, `speech_*`) fed directly into the **Composite Model**, while an independent **Communications-Only Model** maps those stance features to **decision probabilities `[P(decrease), P(maintain), P(increase)]`**.
+
+1. **Probabilistic outputs (`[P(decrease), P(maintain), P(increase)]`)** across **every** classifier — directly addressing professor feedback regarding differentiation from Bernoth (2025) by giving debt-securities analysts/traders probability forecasts rather than hard labels alone.
+2. **NLP feature augmentation** — `FOMC-RoBERTa` extracts **hawkish / dovish / neutral stance features** (`stmt_*`, `speech_*`) that augment the all-factor model to test whether communications add predictive power beyond macro factors.
 3. **Preserving [AI/outline.md](file:///home/ejord/CMPT419/CMPT419-FinalProject/AI/outline.md) untouched** as the historical **Initial Plan** reference.
 
 ---
@@ -15,6 +17,7 @@ In parallel, this plan locks down the downstream modeling layout so the datasets
 > [!IMPORTANT]
 > **1. How Python 3.11 `./venv` Will Be Built on Ubuntu 24.04**
 > Ubuntu 24.04 ships only `/usr/bin/python3.12` by default (`python3.11` is not on `/usr/bin/`). To give you a clean **Python 3.11** standard `./venv` without modifying system Python, needing `sudo`, or installing Conda:
+>
 > - Install standalone `uv` into user-space (`~/.local/bin/uv`) → `uv python install 3.11` → `uv venv --python 3.11 --seed venv`.
 > - Result: a completely standard PEP 405 `./venv/` (`./venv/bin/python --version` → `Python 3.11.x`, with standard `pip`, gitignored by [.gitignore](file:///home/ejord/CMPT419/CMPT419-FinalProject/.gitignore)) + `requirements.txt`.
 
@@ -24,6 +27,7 @@ In parallel, this plan locks down the downstream modeling layout so the datasets
 
 > [!NOTE]
 > **3. Strict Execution Scope & Preserved Files**
+>
 > - **Executed upon approval:** Only `./venv` creation, `requirements.txt`, refactoring [build_datasets.py](file:///home/ejord/CMPT419/CMPT419-FinalProject/build_datasets.py), caching raw sources under `data/raw/`, and generating + verifying all 9 CSVs in `data/processed/`.
 > - **Untouched:** [AI/outline.md](file:///home/ejord/CMPT419/CMPT419-FinalProject/AI/outline.md) will **not be modified** (preserved as the initial plan).
 > - **Not created yet:** Zero Stage 2/3 modeling scripts will be written in this execution pass.
@@ -34,20 +38,18 @@ In parallel, this plan locks down the downstream modeling layout so the datasets
 
 To directly address the professor's feedback regarding [AI/outline.md](file:///home/ejord/CMPT419/CMPT419-FinalProject/AI/outline.md), the planned system differentiates itself from Bernoth (2025) along four concrete dimensions (while Stage 1 prepares every required input/target column):
 
-| Dimension | Bernoth (2025) Baseline | Our Project's Differentiation |
-|---|---|---|
-| **Prediction Output for Fixed-Income Analysts** | Standard classification / directional evaluation | **Calibrated probability distributions `[P(decrease), P(maintain), P(increase)]` on EVERY model** + **expected bps (`E[Δr]`)** + **parallel `rate_change_bps` regressor**, evaluated with **Multi-class Brier Score, Log-Loss, Probability Calibration, QWK, and Asymmetric Debt-Securities Cost** so bond/loan analysts can price rate-move risk rather than relying on binary/hard predictions |
-| **Central Bank Scope** | Single central bank (ECB) | **Dual-bank BoC + US Fed** symmetric dataset supporting pooled training and cross-border per-bank comparison |
-| **Signal Attribution** | Aggregate comms vs macro | **6 independent single-factor macro models** + **Communications-Only model** + **Statement (`stmt_*`) vs. Speech (`speech_*`) decomposition** |
-| **Real-Time Guardrails & Horizon** | ECB historical window | **Strict `+2m`/`+6m` macro publication lags** and `prev_date <= doc_date < decision_date` windows through **October 2026** (including 2022–2026 tightening/easing cycles) |
+| Dimension                                       | Bernoth (2025) Baseline                          | Our Project's Differentiation                                                                                                                                                                                                                                                                                                                                                                                               |
+| ----------------------------------------------- | ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Prediction Output for Fixed-Income Analysts** | Standard classification / directional evaluation | **Calibrated probability distributions `[P(decrease), P(maintain), P(increase)]` on every classifier**, evaluated with **Multi-class Brier Score, Log-Loss, Probability Calibration, QWK, and Asymmetric Debt-Securities Cost** so bond/loan analysts can price rate-move risk rather than relying on binary/hard predictions |
+| **Central Bank Scope**                          | Single central bank (ECB)                        | **Dual-bank BoC + US Fed** with country-specific training and evaluation                                                                                                                                                                                                                                                                                                                                                    |
+| **Signal Attribution**                          | Aggregate comms vs macro                         | **6 standalone factor models** + **all-factor model** + **all-factors-plus-sentiment model**; factor-level importance is reported only for the best all-factor model                                                                                                                                                                                                                                               |
+| **Real-Time Guardrails & Horizon**              | ECB historical window                            | **Strict `+2m`/`+6m` macro publication lags** and `prev_date <= doc_date < decision_date` windows through **October 2026** (including 2022–2026 tightening/easing cycles)                                                                                                                                                                                                                                                   |
 
 ---
 
 ## Expected End-to-End Model & Data Layout (Blueprint Only — No Model Code Created Yet)
 
-Your point about the **two distinct roles of the NLP pipeline** is 100% accounted for in this architecture:
-1. **`FOMC-RoBERTa` (`gtfintechlab/FOMC-RoBERTa`) outputs stance probabilities (`[p_dovish, p_neutral, p_hawkish]`)**, NOT raw rate decisions. Aggregated separately into **`stmt_*`** (prior decision statement) and **`speech_*`** (inter-meeting speeches) by `(decision_date, central_bank)`, these hawkish/dovish/neutral stance features are **fed directly into the Composite Model** alongside the 36 macro features so the composite classifier can learn macro × tone interactions without collapsing text into a single label.
-2. **An independent Communications-Only Classifier** takes those aggregated `stmt_*` + `speech_*` stance features and outputs **calibrated decision probabilities `[P(decrease), P(maintain), P(increase)]`**, giving a clean communications-only benchmark on the exact same decision targets and walk-forward folds as each macro factor model.
+`FOMC-RoBERTa` (`gtfintechlab/FOMC-RoBERTa`) outputs stance probabilities (`[p_dovish, p_neutral, p_hawkish]`), not raw rate decisions. Aggregate these separately into `stmt_*` (prior decision statement) and `speech_*` (inter-meeting speeches) features keyed by `(decision_date, central_bank)`. Add them to the all-factor model to test their incremental predictive value beyond macro factors.
 
 ```mermaid
 flowchart TB
@@ -63,26 +65,23 @@ flowchart TB
         ROB --> STANCE["Aggregated Hawkish/Dovish/Neutral Features per (decision_date, central_bank)<br/>- statement: stmt_p_dovish, stmt_p_neutral, stmt_p_hawkish, stmt_net_hawkish<br/>- speeches: speech_p_dovish_mean, speech_p_neutral_mean, speech_p_hawkish_mean,<br/>  speech_net_hawkish_mean, speech_net_hawkish_max, has_speeches"]
     end
 
-    subgraph S3["Stage 3: Probabilistic Classifiers & Composite Model (PLANNED LATER)"]
-        F_MACRO --> M_IND["6x Independent Macro Classifiers<br/>Output: [P(dec), P(hold), P(inc)]"]
-        STANCE --> M_COMMS["Communications-Only Classifier<br/>Output: [P(dec), P(hold), P(inc)]"]
-        F_COMP --> JOIN["Left-Join on (date, central_bank)"]
-        STANCE --> JOIN
-        JOIN --> M_COMP["Composite Pooled BoC+Fed Model (Walk-Forward Expanding CV)<br/>- Classifier Head: Calibrated [P(dec), P(hold), P(inc)] + E[rate_change_bps]<br/>- Regressor Head: Continuous rate_change_bps"]
-        M_IND --> EVAL["Probabilistic & Debt-Securities Evaluation (Pooled, BoC, Fed)<br/>Brier Score | Log-Loss | Calibration | Macro-F1 | QWK | Accuracy | Asymmetric Cost"]
-        M_COMMS --> EVAL
-        M_COMP --> EVAL
+    subgraph S3["Stage 3: Probabilistic Classifiers & Combined Models (PLANNED LATER)"]
+        F_MACRO --> M_IND["6 standalone factor models<br/>previous decision + one factor"]
+        F_COMP --> MODELS["Country-specific expanding-window models<br/>all factors + all factors with sentiment"]
+        STANCE --> MODELS
+        M_IND --> EVAL["Probabilistic & Debt-Securities Evaluation (BoC, Fed)<br/>Brier Score | Log-Loss | Calibration | Macro-F1 | QWK | Accuracy | Asymmetric Cost"]
+        MODELS --> EVAL
     end
 ```
 
 ### Detailed Input → Output Specification (All Future Models)
 
-| Component | Input Dataset | Features Used | Output Format | Purpose |
-|---|---|---|---|---|
-| **NLP Stance Model** (`FOMC-RoBERTa`) | `factor_communications_{boc,fed}.csv` | Raw `text` grouped by `(decision_date, central_bank, doc_type)` | `[p_dovish, p_neutral, p_hawkish]` per doc → aggregated `stmt_*` & `speech_*` stance features | Captures monetary policy tone (`hawkish`/`dovish`/`neutral`) separately for statements and speeches with zero target leakage |
-| **6x Independent Macro Models** | `factor_<macro>.csv` (×6) | 6 lagged trend features (`level`, `chg_1p`, `chg_short`, `chg_1y`, `roll_mean`, `vs_roll_mean`) *(+ ablation with `prev_rate`, `days_since_prev`)* | **`[P(dec), P(hold), P(inc)]`** (probabilities summing to 100%) | Quantifies standalone probabilistic predictive signal of each macro factor |
-| **Communications-Only Model** | Aggregated NLP stance table | `stmt_*`, `speech_*`, `has_speeches`, `statement_count`, `speech_count` | **`[P(dec), P(hold), P(inc)]`** (probabilities summing to 100%) | Tests how well central bank communications alone predict rate-change odds |
-| **Composite Model** | `composite_dataset.csv` **left-joined** with NLP `stmt_*` & `speech_*` on `(date, central_bank)` | `central_bank`, `prev_rate`, `days_since_prev`, 36 macro trends, `statement_count`, `speech_count`, `comms_count`, `stmt_*`, `speech_*` | **1.** Calibrated **`[P(dec), P(hold), P(inc)]`** + `E[Δr]`<br/>**2.** Continuous **`rate_change_bps`** | Combines macro fundamentals with `hawkish/dovish/neutral` NLP stance; compares **Macro-Only vs. Macro+NLP** via walk-forward CV |
+| Component                             | Input Dataset                                                                                  | Features Used                                                                        | Output Format                                                                                 | Purpose                                                                                                                                            |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **NLP Stance Model** (`FOMC-RoBERTa`) | `factor_communications_{boc,fed}.csv`                                                          | Raw `text` grouped by `(decision_date, central_bank, doc_type)`                      | `[p_dovish, p_neutral, p_hawkish]` per doc → aggregated `stmt_*` & `speech_*` stance features | Captures monetary policy tone (`hawkish`/`dovish`/`neutral`) separately for statements and speeches with zero target leakage                       |
+| **6x Standalone Factor Models**       | `factor_<macro>.csv` (×6)                                                                      | `prev_rate`, `days_since_prev`, and that factor's 6 trend features                   | **`[P(dec), P(hold), P(inc)]`**                                                               | Measures each factor's standalone predictive signal beyond previous-decision information                                                           |
+| **All-Factors Model**                 | `composite_dataset.csv`                                                                        | `prev_rate`, `days_since_prev`, and all 36 macro trend features                      | **`[P(dec), P(hold), P(inc)]`**                                                               | Compare against the best standalone model to assess the value of combining factors; use feature importance for within-model predictive attribution |
+| **All-Factors-Plus-Sentiment Model**  | `composite_dataset.csv` left-joined with aggregated Stage 2 features on `(date, central_bank)` | All-Factors inputs plus `stmt_*`, `speech_*`, and available speech-presence features | **`[P(dec), P(hold), P(inc)]`**                                                               | Compare against All-Factors Model to assess communications' incremental predictive value      |
 
 ---
 
@@ -93,7 +92,7 @@ flowchart TB
    - The binding constraint is **symmetric decision-schedule alignment**: the Bank of Canada introduced its **8x/year Fixed Announcement Date (FAD)** schedule at the end of **2000** (`2000-12` anchor, first full year **2001**), and FOMC statements in `vtasca/fomc-statements-minutes` start in **`2000-02-02`**. Anchoring at `2000-12-01` gives the very first 2001 BoC and Fed meetings a valid `prev_rate`, `days_since_prev`, and prior statement.
 2. **Why `2`-Month Monthly and `6`-Month Quarterly Lags?**
    - FRED/BoC series timestamp observations at **period start** (`YYYY-MM-01`). Under the legacy `+1m`/`+3m` rule, e.g. September CPI (`2024-09-01`) was treated as available on `2024-10-01` and Q2 GDP (`2026-04-01`) on `2026-07-01`—**before** real-world statistical releases occur (mid-October for Sept CPI/jobs; late July/OECD-harmonized Q2 GDP release).
-   - `+2m` monthly (`2024-09-01 -> 2024-11-01`) and `+6m` quarterly (`2026-04-01 -> 2026-10-01`, matching ALFRED Q2 GDP availability on `2026-10-28`) form a clean, uniform 2-tier calendar guardrail guaranteeing zero look-ahead bias. *(Note: BIS housing lags ~9m in ALFRED; `+6m` is kept as the deliberate uniform-2-tier rule.)*
+   - `+2m` monthly (`2024-09-01 -> 2024-11-01`) and `+6m` quarterly (`2026-04-01 -> 2026-10-01`, matching ALFRED Q2 GDP availability on `2026-10-28`) form a clean, uniform 2-tier calendar guardrail guaranteeing zero look-ahead bias. _(Note: BIS housing lags ~9m in ALFRED; `+6m` is kept as the deliberate uniform-2-tier rule.)_
 3. **Mechanics of Replacing Kaggle with `BIS WS_CBPOL` Daily Rates:**
    - **Schedule from official statements:** BoC/Fed press releases provide every `decision_date` (including `maintain` meetings where BIS rates stay flat).
    - **`d+1` effective-date lookup:** Verified empirically on BIS `D.CA` and `D.US` that modern rate changes appear **1 business day after announcement** (e.g., BoC `2024-06-05` -> BIS `2024-06-06`; Fed `2024-09-18` -> BIS `2024-09-19`), whereas 2001 changes often appeared on `d+0`. Each meeting $i$ resolves `policy_rate = bis_rates.asof(min(decision_date_i + 3d, decision_date_{i+1} - 1d))`.
@@ -106,6 +105,7 @@ flowchart TB
 ### Environment Setup
 
 #### [NEW] `./venv/` (gitignored) & [NEW] [requirements.txt](file:///home/ejord/CMPT419/CMPT419-FinalProject/requirements.txt)
+
 - Install user-space `uv` (`~/.local/bin/uv`) and download standalone Python `3.11` without altering system Python `/usr/bin/python3.12`.
 - Create a standard built-in PEP 405 virtual environment at `./venv` (`uv venv --python 3.11 --seed venv`).
 - Install Stage 1 dependencies into `./venv`: `pandas`, `numpy`, `requests`, `pyarrow`, and pin them in `requirements.txt` for clean team reproducibility.
@@ -157,6 +157,7 @@ Refactor [build_datasets.py](file:///home/ejord/CMPT419/CMPT419-FinalProject/bui
 ## Verification Plan
 
 ### Automated Tests
+
 1. **Python 3.11 Environment & Dataset Pipeline Execution:**
    ```bash
    ./venv/bin/python --version   # Expect Python 3.11.x
@@ -169,6 +170,7 @@ Refactor [build_datasets.py](file:///home/ejord/CMPT419/CMPT419-FinalProject/bui
    - **Communications & CSV Round-Trip:** Verify both `"statement"` and `"speech"` rows exist through `2026` for both banks and `pd.read_csv()` parses `factor_communications_{boc,fed}.csv` cleanly.
 
 ### Manual Verification
+
 - Spot-check historical turning points in `data/processed/composite_dataset.csv` and `data/processed/factor_communications_{boc,fed}.csv`:
   - `2008-10-08` (coordinated emergency rate cut)
   - `2020-03` (COVID emergency cuts)
